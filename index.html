@@ -49,7 +49,7 @@ const pages=['Dashboard','Jobs','Calendar','Money','Customers','Inventory','Sett
 function nav(){const labels={Dashboard:'Home',Jobs:'Jobs',Calendar:'Cal',Money:'£',Customers:'Cust',Inventory:'Stock',Settings:'Set'};$('#nav').innerHTML=pages.map(p=>'<button aria-label="'+p+'" title="'+p+'" data-page="'+p+'" class="'+(p===page?'active':'')+'" onclick="go(this.dataset.page)">'+labels[p]+'</button>').join('')}
 function go(p){page=p;nav();render()}
 function totals(){let month=today().slice(0,7),jobs=db.jobs.filter(j=>(j.date||'').startsWith(month));return{revenue:jobs.reduce((a,j)=>a+ +j.price,0),hours:jobs.reduce((a,j)=>a+ +j.hours,0),count:jobs.length,expenses:db.expenses.filter(e=>(e.date||'').startsWith(month)).reduce((a,e)=>a+ +e.amount,0)}}
-function render(){let t=totals();$('#today').textContent=new Date().toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});$('#pageTitle').textContent=page;$('#pageSub').textContent=({Dashboard:'A clear view of how your business is performing.',Jobs:'Record completed work and track time per job.',Calendar:'Your upcoming and completed bookings.',Money:'Track income, expenses and profit.',Customers:'Customer details and visit history.',Inventory:'Inventory, chemicals and equipment.',Settings:'Manage your data and business defaults.'})[page];
+function renderBase(){let t=totals();$('#today').textContent=new Date().toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});$('#pageTitle').textContent=page;$('#pageSub').textContent=({Dashboard:'A clear view of how your business is performing.',Jobs:'Record completed work and track time per job.',Calendar:'Your upcoming and completed bookings.',Money:'Track income, expenses and profit.',Customers:'Customer details and visit history.',Inventory:'Inventory, chemicals and equipment.',Settings:'Manage your data and business defaults.'})[page];
 let html='';
 if(page==='Dashboard'){let profit=t.revenue-t.expenses,avg=t.count?t.revenue/t.count:0,rate=t.hours?t.revenue/t.hours:0,recordedProfit=db.jobs.reduce((a,j)=>a+ +j.price,0)-db.expenses.reduce((a,e)=>a+ +e.amount,0),overallProfit=(+db.historicalProfit||0)+recordedProfit;html='<div class="grid">'+metric('Monthly revenue',money(t.revenue),'Completed jobs this month')+metric('Monthly expenses',money(t.expenses),'Recorded expenses')+metric('Monthly profit',money(profit),'Revenue minus expenses')+metric('Cars completed',t.count,'This month')+metric('Average job value',money(avg),'This month')+metric('Hours worked',t.hours.toFixed(1)+'h','Based on recorded job times')+metric('Earnings per hour',money(rate),'Revenue ÷ hours')+metric('Customers',db.customers.length,'In your customer list')+metric('Historical profit',money(db.historicalProfit),'Profit before using this app')+metric('Overall profit',money(overallProfit),'Historical + recorded profit')+'</div><div class="section card"><div class="toolbar"><h2>Recent jobs</h2><button class="btn secondary" onclick="go(\'Jobs\')">View all</button></div>'+jobTable(db.jobs.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0,5))+'</div><div class="section actions"><button class="btn" onclick="jobForm()">＋ Add job</button><button class="btn secondary" onclick="expenseForm()">＋ Add expense</button><button class="btn secondary" onclick="go(\'Calendar\')">Open calendar</button></div>'}
 if(page==='Jobs'){html='<div class="toolbar"><span class="muted">'+db.jobs.length+' recorded jobs</span><button class="btn" onclick="jobForm()">＋ Add job</button></div><div class="card tablewrap">'+jobTable(db.jobs.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')),true)+'</div>'}
@@ -84,7 +84,7 @@ function restore(e){let f=e.target.files[0];if(!f)return;let r=new FileReader();
 
 /* JCVM feature expansion */
 db.monthlyTarget=Number(db.monthlyTarget||500);
-const baseRender=render;
+const baseRender=renderBase;
 function render(){
  baseRender();
  const view=$('#view');
@@ -98,9 +98,16 @@ function render(){
   view.insertAdjacentHTML('beforeend','<div class="section card"><h2>Monthly revenue target</h2><div class="rowline"><b>'+money(revenue)+' of '+money(target)+'</b><b>'+Math.round(pct)+'%</b></div><div style="height:9px;background:#292d34;border-radius:8px;overflow:hidden;margin:10px 0 7px"><div style="height:9px;width:'+pct+'%;background:#c5cbd2"></div></div><p class="muted">'+money(Math.max(0,target-revenue))+' remaining to target.</p><button class="btn secondary" onclick="targetForm()">Change target</button></div><div class="section card"><h2>Revenue by service · all time</h2>'+bars+'</div><div class="section card"><h2>Best month</h2><b>'+(best?esc(formatMonth(best[0]))+' · '+money(best[1]):'No completed jobs yet')+'</b></div>');
  }
  if(page==='Calendar'){
+  const bookingRows=view.querySelectorAll('.bookingrow');
+  db.jobs.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')).forEach((j,i)=>{if(bookingRows[i]){const line=bookingRows[i].querySelector('.muted');if(line)line.textContent=(j.bookingTime?j.bookingTime+' · ':'')+(j.status||'Confirmed')+' · '+line.textContent}});
   const grouped={};db.jobs.forEach(j=>{const k=j.date||'No date';(grouped[k]??=[]).push(j)});
   const summaries=Object.entries(grouped).sort((a,b)=>a[0].localeCompare(b[0])).map(([d,items])=>'<div class="rowline"><b>'+esc(formatDate(d))+'</b><b>'+items.reduce((a,j)=>a+Number(j.predictedHours??j.hours??0),0).toFixed(1)+' predicted hours · '+items.length+' booking(s)</b></div>').join('');
   view.insertAdjacentHTML('afterbegin','<div class="card section"><h2>Daily workload</h2>'+(summaries||'<p class="muted">No bookings.</p>')+'</div>');
+ }
+ if(page==='Settings'){
+  view.querySelector('.section.card:nth-of-type(1)')?.insertAdjacentHTML('beforeend','<div class="section"><h2>Monthly target</h2><p class="muted">Set the revenue target shown on your dashboard.</p><button class="btn secondary" onclick="targetForm()">Set monthly target · '+money(db.monthlyTarget)+'</button></div>');
+  const backupCard=[...view.querySelectorAll('.card')].find(x=>x.textContent.includes('Data backup'));
+  if(backupCard)backupCard.insertAdjacentHTML('beforeend','<div class="section"><button class="btn secondary" onclick="exportCSV()">Export jobs as CSV</button></div>');
  }
  if(page==='Jobs'){
   const rows=view.querySelectorAll('tbody tr');
@@ -140,7 +147,7 @@ function exportCSV(){
  const csv=[headers,...rows].map(r=>r.map(quote).join(',')).join('\r\n');
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download='jc-valeting-jobs-'+today()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
-const oldSettingsRender=render;
+
 
 nav();render();if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 </script></body></html>
