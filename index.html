@@ -81,5 +81,66 @@ function del(k,i){if(confirm('Delete this record?')){db[k].splice(i,1);save();re
 function delJob(id){if(confirm('Delete this job?')){db.jobs=db.jobs.filter(j=>j.id!==id);save();render()}}
 function backup(){let b=new Blob([JSON.stringify(db,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='jc-valeting-backup-'+today()+'.json';a.click();URL.revokeObjectURL(a.href)}
 function restore(e){let f=e.target.files[0];if(!f)return;let r=new FileReader();r.onload=()=>{try{let d=JSON.parse(r.result);if(!d.jobs||!d.services)throw Error();db={...defaults,...d};save();render();alert('Backup restored.')}catch{alert('That backup file could not be read.')}};r.readAsText(f)}
+
+/* JCVM feature expansion */
+db.monthlyTarget=Number(db.monthlyTarget||500);
+const baseRender=render;
+function render(){
+ baseRender();
+ const view=$('#view');
+ if(page==='Dashboard'){
+  const month=today().slice(0,7), target=Math.max(1,Number(db.monthlyTarget)||500), revenue=db.jobs.filter(j=>(j.date||'').startsWith(month)).reduce((a,j)=>a+Number(j.price||0),0);
+  const pct=Math.min(100,revenue/target*100);
+  const months={};db.jobs.forEach(j=>{const k=(j.date||'').slice(0,7);if(k)months[k]=(months[k]||0)+Number(j.price||0)});
+  const best=Object.entries(months).sort((a,b)=>b[1]-a[1])[0];
+  const services={};db.jobs.forEach(j=>{const k=j.service||'Other';services[k]=(services[k]||0)+Number(j.price||0)});
+  const bars=Object.entries(services).sort((a,b)=>b[1]-a[1]).map(([n,v])=>'<div style="margin:10px 0"><div class="rowline"><span>'+esc(n)+'</span><b>'+money(v)+'</b></div><div style="height:7px;background:#292d34;border-radius:8px;overflow:hidden"><div style="height:7px;width:'+Math.max(2,v/Math.max(1,...Object.values(services))*100)+'%;background:#c5cbd2"></div></div></div>').join('')||'<p class="muted">Complete jobs to see service breakdown.</p>';
+  view.insertAdjacentHTML('beforeend','<div class="section card"><h2>Monthly revenue target</h2><div class="rowline"><b>'+money(revenue)+' of '+money(target)+'</b><b>'+Math.round(pct)+'%</b></div><div style="height:9px;background:#292d34;border-radius:8px;overflow:hidden;margin:10px 0 7px"><div style="height:9px;width:'+pct+'%;background:#c5cbd2"></div></div><p class="muted">'+money(Math.max(0,target-revenue))+' remaining to target.</p><button class="btn secondary" onclick="targetForm()">Change target</button></div><div class="section card"><h2>Revenue by service · all time</h2>'+bars+'</div><div class="section card"><h2>Best month</h2><b>'+(best?esc(formatMonth(best[0]))+' · '+money(best[1]):'No completed jobs yet')+'</b></div>');
+ }
+ if(page==='Calendar'){
+  const grouped={};db.jobs.forEach(j=>{const k=j.date||'No date';(grouped[k]??=[]).push(j)});
+  const summaries=Object.entries(grouped).sort((a,b)=>a[0].localeCompare(b[0])).map(([d,items])=>'<div class="rowline"><b>'+esc(formatDate(d))+'</b><b>'+items.reduce((a,j)=>a+Number(j.predictedHours??j.hours??0),0).toFixed(1)+' predicted hours · '+items.length+' booking(s)</b></div>').join('');
+  view.insertAdjacentHTML('afterbegin','<div class="card section"><h2>Daily workload</h2>'+(summaries||'<p class="muted">No bookings.</p>')+'</div>');
+ }
+ if(page==='Jobs'){
+  const rows=view.querySelectorAll('tbody tr');
+  db.jobs.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).forEach((j,i)=>{if(rows[i]){const profit=Number(j.price||0)-Number(j.materialCost||0);rows[i].children[4].innerHTML=money(j.price)+'<br><span class="muted">Job profit '+money(profit)+'</span>'}});
+ }
+ if(page==='Customers'){
+  const cards=view.querySelectorAll('.rowline');
+  db.customers.forEach((customer,i)=>{
+   const matches=db.jobs.filter(j=>(j.customer||'').trim().toLowerCase()===(customer.name||'').trim().toLowerCase()).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+   const spend=matches.reduce((a,j)=>a+Number(j.price||0),0);
+   if(cards[i]) cards[i].querySelector('div').insertAdjacentHTML('beforeend','<div class="muted">'+matches.length+' visit(s) · '+money(spend)+' total spend · '+(matches[0]?'Last visit '+formatDate(matches[0].date):'No recorded visits')+'</div>'+(customer.notes?'<div class="muted">Note: '+esc(customer.notes)+'</div>':''));
+  });
+ }
+}
+function formatMonth(s){const [y,m]=s.split('-');return new Date(Number(y),Number(m)-1,1).toLocaleDateString('en-GB',{month:'long',year:'numeric'})}
+function targetForm(){openModal('Monthly revenue target','<form id="targetForm" class="formgrid">'+field('Target (£)','target','number',db.monthlyTarget,false,'min="1" step="1" required')+'<div class="field full"><button class="btn">Save target</button></div></form>');$('#targetForm').onsubmit=e=>{e.preventDefault();db.monthlyTarget=Number(new FormData(e.target).get('target'));save();closeModal();render()}}
+const oldBookingForm=bookingForm;
+bookingForm=function(id=null){
+ const existing=id?db.jobs.find(j=>j.id===id):null;if(id&&!existing)return;
+ const j=existing||{date:today(),customer:'',vehicle:'',service:db.services[0]?.name||'',price:db.services[0]?.price||0,predictedHours:1,notes:'',bookingTime:'',status:'Confirmed',materialCost:0};
+ const opts=db.services.map(s=>'<option value="'+esc(s.name)+'" '+(s.name===j.service?'selected':'')+'>'+esc(s.name)+' — '+money(s.price)+'</option>').join('');
+ openModal(existing?'Edit booking':'Add booking','<form id="bookingForm" class="formgrid">'+field('Booking date','date','date',j.date||today(),false,'required')+field('Booking time','bookingTime','time',j.bookingTime||'')+field('Customer','customer','text',j.customer||'',false,'required')+field('Vehicle','vehicle','text',j.vehicle||'')+'<div class="field"><label>Service</label><select name="service" id="bookingService">'+opts+'</select></div>'+field('Price (£)','price','number',j.price??0,false,'step="0.01" min="0"')+field('Predicted hours','predictedHours','number',j.predictedHours??j.hours??1,false,'step="0.25" min="0"')+field('Materials cost (£)','materialCost','number',j.materialCost??0,false,'step="0.01" min="0"')+'<div class="field"><label>Booking status</label><select name="status">'+['Confirmed','Awaiting confirmation','Completed','Cancelled'].map(s=>'<option '+((j.status||'Confirmed')===s?'selected':'')+'>'+s+'</option>').join('')+'</select></div>'+field('Notes','notes','text',j.notes||'',true)+'<div class="field full"><button class="btn" type="submit">'+(existing?'Save changes':'Save booking')+'</button></div></form>');
+ $('#bookingService').onchange=()=>{$('#bookingForm [name=price]').value=db.services.find(s=>s.name===$('#bookingService').value)?.price||0};
+ $('#bookingForm').onsubmit=e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.price=Number(d.price);d.predictedHours=Number(d.predictedHours);d.materialCost=Number(d.materialCost);if(existing)Object.assign(existing,d);else db.jobs.push({...d,id:crypto.randomUUID(),hours:0});save();closeModal();render()};
+};
+const oldJobForm=jobForm;
+jobForm=function(){
+ const opts=db.services.map(s=>'<option value="'+esc(s.name)+'">'+esc(s.name)+' — '+money(s.price)+'</option>').join('');
+ openModal('Record a completed job','<form id="jobForm" class="formgrid">'+field('Date','date','date',today())+field('Customer','customer')+field('Vehicle','vehicle')+'<div class="field"><label>Service</label><select name="service" id="serviceSelect">'+opts+'</select></div>'+field('Price (£)','price','number',db.services[0]?.price||0,false,'step="0.01"')+field('Hours worked','hours','number','0',false,'step="0.1" min="0"')+field('Materials cost (£)','materialCost','number','0',false,'step="0.01" min="0"')+field('Notes','notes','text','',true)+'<div class="field full"><button class="btn">Save completed job</button></div></form>');
+ $('#serviceSelect').onchange=()=>{$('#jobForm [name=price]').value=db.services.find(s=>s.name===$('#serviceSelect').value)?.price||0};
+ $('#jobForm').onsubmit=e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target));d.price=Number(d.price);d.hours=Number(d.hours);d.materialCost=Number(d.materialCost);d.status='Completed';db.jobs.push({...d,id:crypto.randomUUID(),predictedHours:d.hours});if(d.customer&&!db.customers.some(c=>c.name.toLowerCase()===d.customer.toLowerCase()))db.customers.push({name:d.customer,vehicle:d.vehicle});save();closeModal();render()};
+};
+function exportCSV(){
+ const headers=['Date','Time','Customer','Vehicle','Service','Status','Price','Predicted hours','Hours worked','Materials cost','Job profit','Notes'];
+ const rows=db.jobs.map(j=>[j.date,j.bookingTime,j.customer,j.vehicle,j.service,j.status,j.price,j.predictedHours,j.hours,j.materialCost,Number(j.price||0)-Number(j.materialCost||0),j.notes]);
+ const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+ const csv=[headers,...rows].map(r=>r.map(quote).join(',')).join('\r\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download='jc-valeting-jobs-'+today()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+const oldSettingsRender=render;
+
 nav();render();if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 </script></body></html>
